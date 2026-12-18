@@ -22,6 +22,7 @@ public sealed class OutpostPlugin : PCore<OutpostSettings>
     private const int RecruitRowOffset = 0x366;
     private readonly Dictionary<GridPosition, Vector2> frameCenters = [];
     private readonly HashSet<(GridPosition From, GridPosition To)> drawnEdges = [];
+    private readonly Dictionary<GridPosition, HashSet<string>> startLabels = [];
     private nint atlasAddress;
     private AtlasRoutes routes = new([]);
     private List<(AtlasMapNode Node, Recruit? Recruit)> outposts = [];
@@ -89,26 +90,28 @@ public sealed class OutpostPlugin : PCore<OutpostSettings>
             return;
         }
 
-        var now = Environment.TickCount64;
-        if (this.atlasAddress != atlas.Address || now >= this.refreshAt)
-        {
-            this.Refresh(ui.AtlasMaps);
-            this.atlasAddress = atlas.Address;
-            this.refreshAt = now + 350;
-        }
-
         var display = ImGui.GetIO().DisplaySize;
         var min = Vector2.Max(atlas.Position, Vector2.Zero);
         var max = Vector2.Min(atlas.Position + atlas.Size, display);
         if (min.X >= max.X || min.Y >= max.Y) return;
 
+        var totalChildren = atlas.TotalChildrens;
+        var now = Environment.TickCount64;
+        if (this.atlasAddress != atlas.Address || now >= this.refreshAt)
+        {
+            this.Refresh(ui.AtlasMaps, node => TryGetNodeCenter(atlas, totalChildren, node, out var point) &&
+                InBounds(point, min + new Vector2(48, 85), max - new Vector2(48, 135)));
+            this.atlasAddress = atlas.Address;
+            this.refreshAt = now + 350;
+        }
+
         var draw = ImGui.GetBackgroundDrawList();
         var color = ImGui.GetColorU32(new Vector4(1f, 0.74f, 0.29f, 1f));
         var muted = ImGui.GetColorU32(new Vector4(0.72f, 0.70f, 0.65f, 1f));
         var shadow = ImGui.GetColorU32(new Vector4(0.06f, 0.04f, 0.03f, 0.92f));
-        var totalChildren = atlas.TotalChildrens;
         this.frameCenters.Clear();
         this.drawnEdges.Clear();
+        this.startLabels.Clear();
 
         draw.PushClipRect(min, max, true);
         try
@@ -116,7 +119,12 @@ public sealed class OutpostPlugin : PCore<OutpostSettings>
             foreach (var (node, recruit) in this.outposts)
             {
                 if (recruit == null || !this.Settings.Selected.Contains(recruit.Name)) continue;
-                foreach (var edge in this.routes.PathTo(AtlasRoutes.Key(node)))
+                var target = AtlasRoutes.Key(node);
+                if (!this.routes.TryGetStart(target, out var source, out var maps) || maps == 0) continue;
+                if (!this.startLabels.TryGetValue(source, out var labels))
+                    this.startLabels[source] = labels = new(StringComparer.Ordinal);
+                labels.Add(RouteLabel(recruit, maps));
+                foreach (var edge in this.routes.PathTo(target))
                 {
                     if (!this.drawnEdges.Add(edge) ||
                         !this.TryGetCenter(atlas, totalChildren, edge.From, out var start) ||
@@ -130,22 +138,30 @@ public sealed class OutpostPlugin : PCore<OutpostSettings>
             {
                 if (recruit == null ? !this.Settings.ShowUnknown : !this.Settings.Selected.Contains(recruit.Name)) continue;
                 if (!this.TryGetCenter(atlas, totalChildren, AtlasRoutes.Key(node), out var center) ||
-                    center.X < min.X || center.X > max.X || center.Y < min.Y || center.Y > max.Y) continue;
+                    !InBounds(center, min, max)) continue;
                 draw.AddCircle(center, recruit == null ? 10f : 16f, recruit == null ? muted : color, 24, 2f);
                 if (recruit == null) continue;
-                var label = recruit.Label;
-                var labelSize = ImGui.CalcTextSize(label);
-                var position = center + new Vector2(-labelSize.X / 2, -labelSize.Y - 20f);
-                draw.AddRectFilled(position - new Vector2(4, 2), position + labelSize + new Vector2(4, 2), shadow, 3f);
-                draw.AddText(position, color, label);
+                var label = this.routes.TryGetStart(AtlasRoutes.Key(node), out _, out var maps)
+                    ? RouteLabel(recruit, maps)
+                    : recruit.Label;
+                DrawLabel(draw, center, label, min, max, color, shadow, above: true);
+            }
+
+            foreach (var (source, labels) in this.startLabels)
+            {
+                if (!this.TryGetCenter(atlas, totalChildren, source, out var center) ||
+                    !InBounds(center, min, max)) continue;
+                draw.AddCircleFilled(center, 5f, color, 12);
+                DrawLabel(draw, center, string.Join("\n", labels.Order(StringComparer.Ordinal)), min, max,
+                    color, shadow, above: false);
             }
         }
         finally { draw.PopClipRect(); }
     }
 
-    private void Refresh(IReadOnlyList<AtlasMapNode> snapshot)
+    private void Refresh(IReadOnlyList<AtlasMapNode> snapshot, Func<AtlasMapNode, bool> isVisibleStart)
     {
-        this.routes = new(snapshot);
+        this.routes = new(snapshot, isVisibleStart);
         this.outposts = [];
         this.identifiedCount = 0;
         foreach (var node in snapshot)
@@ -167,12 +183,37 @@ public sealed class OutpostPlugin : PCore<OutpostSettings>
     private bool TryGetCenter(UiElementBase atlas, int totalChildren, GridPosition grid, out Vector2 center)
     {
         if (this.frameCenters.TryGetValue(grid, out center)) return true;
-        if (!this.routes.Nodes.TryGetValue(grid, out var node) || node.Index < 0 || node.Index >= totalChildren ||
+        if (!this.routes.Nodes.TryGetValue(grid, out var node) ||
+            !TryGetNodeCenter(atlas, totalChildren, node, out center)) return false;
+        this.frameCenters.Add(grid, center);
+        return true;
+    }
+
+    private static bool TryGetNodeCenter(UiElementBase atlas, int totalChildren, AtlasMapNode node, out Vector2 center)
+    {
+        center = default;
+        if (node.Index < 0 || node.Index >= totalChildren ||
             atlas[node.Index] is not { IsVisible: true } element || element.Address != node.Address) return false;
         var size = element.Size;
         center = element.Position + size / 2;
-        if (size.X <= 0 || size.Y <= 0 || !float.IsFinite(center.X) || !float.IsFinite(center.Y)) return false;
-        this.frameCenters.Add(grid, center);
-        return true;
+        return size.X > 0 && size.Y > 0 && float.IsFinite(center.X) && float.IsFinite(center.Y);
+    }
+
+    private static bool InBounds(Vector2 point, Vector2 min, Vector2 max) =>
+        point.X >= min.X && point.X <= max.X && point.Y >= min.Y && point.Y <= max.Y;
+
+    private static string RouteLabel(Recruit recruit, int maps) =>
+        $"{recruit.Label} · {maps} {(maps == 1 ? "map" : "maps")}";
+
+    private static void DrawLabel(ImDrawListPtr draw, Vector2 center, string label, Vector2 min, Vector2 max,
+        uint color, uint shadow, bool above)
+    {
+        var size = ImGui.CalcTextSize(label);
+        var x = Math.Max(min.X + 4, Math.Min(center.X - size.X / 2, max.X - size.X - 4));
+        var y = above || center.Y + size.Y + 17 > max.Y ? center.Y - size.Y - 20 : center.Y + 13;
+        if (y < min.Y + 2) y = center.Y + 13;
+        var position = new Vector2(x, y);
+        draw.AddRectFilled(position - new Vector2(4, 2), position + size + new Vector2(4, 2), shadow, 3f);
+        draw.AddText(position, color, label);
     }
 }

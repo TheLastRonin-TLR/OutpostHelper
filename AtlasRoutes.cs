@@ -5,46 +5,57 @@ using GridPosition = (int X, int Y);
 
 internal sealed class AtlasRoutes
 {
-    private readonly Dictionary<GridPosition, List<GridPosition>> neighbors = [];
     private readonly Dictionary<GridPosition, GridPosition> previous = [];
-    private readonly HashSet<GridPosition> sources = [];
 
     internal IReadOnlyDictionary<GridPosition, AtlasMapNode> Nodes { get; }
 
-    internal AtlasRoutes(IReadOnlyList<AtlasMapNode> maps)
+    internal AtlasRoutes(IReadOnlyList<AtlasMapNode> maps, Func<AtlasMapNode, bool>? isVisibleStart = null)
     {
         var nodes = new Dictionary<GridPosition, AtlasMapNode>();
         foreach (var node in maps)
             nodes.TryAdd(Key(node), node);
         this.Nodes = nodes;
 
-        foreach (var grid in nodes.Keys)
-            this.neighbors[grid] = [];
-
         var queue = new Queue<GridPosition>();
-        foreach (var (grid, node) in nodes)
-        {
-            foreach (var position in node.ConnectedGridPositions)
-            {
-                var connected = (position.X, position.Y);
-                if (connected == grid || !this.neighbors.TryGetValue(connected, out var other)) continue;
-                this.neighbors[grid].Add(connected);
-                other.Add(grid);
-            }
-            if (node.State != AtlasMapNodeState.AccessibleNow || CannotPass(node)) continue;
-            this.sources.Add(grid);
-            queue.Enqueue(grid);
-        }
+        var visited = new HashSet<GridPosition>();
+        var sources = nodes.Values
+            .Where(node => node.State == AtlasMapNodeState.AccessibleNow && IsPlayable(node))
+            .OrderByDescending(node => isVisibleStart?.Invoke(node) ?? false);
+        foreach (var node in sources)
+            if (visited.Add(Key(node))) queue.Enqueue(Key(node));
 
         while (queue.TryDequeue(out var grid))
         {
-            if (CannotPass(nodes[grid])) continue;
-            foreach (var connected in this.neighbors[grid])
+            foreach (var position in nodes[grid].ConnectedGridPositions)
             {
-                if (this.sources.Contains(connected) || !this.previous.TryAdd(connected, grid)) continue;
-                queue.Enqueue(connected);
+                var connected = (position.X, position.Y);
+                if (!nodes.TryGetValue(connected, out var next) || !visited.Add(connected)) continue;
+                if (next.MapId == OutpostPlugin.OutpostMapId || IsPlayable(next))
+                    this.previous.Add(connected, grid);
+                if (IsPlayable(next) && next.State != AtlasMapNodeState.CompletedBase) queue.Enqueue(connected);
             }
         }
+    }
+
+    internal bool TryGetStart(GridPosition target, out GridPosition start, out int mapsToClear)
+    {
+        foreach (var position in this.Nodes[target].ConnectedGridPositions)
+        {
+            var neighbor = (position.X, position.Y);
+            if (!this.Nodes.TryGetValue(neighbor, out var map) ||
+                !IsPlayable(map) || map.State != AtlasMapNodeState.CompletedBase) continue;
+            start = target;
+            mapsToClear = 0;
+            return true;
+        }
+        start = target;
+        mapsToClear = 0;
+        foreach (var edge in this.PathTo(target))
+        {
+            start = edge.From;
+            mapsToClear++;
+        }
+        return mapsToClear > 0;
     }
 
     internal IEnumerable<(GridPosition From, GridPosition To)> PathTo(GridPosition target)
@@ -58,6 +69,6 @@ internal sealed class AtlasRoutes
 
     internal static GridPosition Key(AtlasMapNode node) => (node.GridPosition.X, node.GridPosition.Y);
 
-    private static bool CannotPass(AtlasMapNode node) =>
-        node.MapId is OutpostPlugin.OutpostMapId or "MapUniqueReactor_04";
+    private static bool IsPlayable(AtlasMapNode node) =>
+        node.MapId is not ("" or OutpostPlugin.OutpostMapId or "MapUniqueReactor_04" or "PlayerAtlasHideout");
 }
