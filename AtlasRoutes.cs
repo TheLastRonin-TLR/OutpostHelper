@@ -9,11 +9,16 @@ internal sealed class AtlasRoutes
 
     internal IReadOnlyDictionary<GridPosition, AtlasMapNode> Nodes { get; }
 
-    internal AtlasRoutes(IReadOnlyList<AtlasMapNode> maps, Func<AtlasMapNode, bool>? isVisibleStart = null)
+    internal AtlasRoutes(IReadOnlyList<AtlasMapNode> maps, IReadOnlySet<GridPosition>? unchartedChunks = null,
+        Func<AtlasMapNode, bool>? isVisibleStart = null)
     {
         var nodes = new Dictionary<GridPosition, AtlasMapNode>();
         foreach (var node in maps)
-            nodes.TryAdd(Key(node), node);
+        {
+            var grid = Key(node);
+            // The client materializes preview nodes before their Uncharted Waters ship is activated.
+            if (unchartedChunks?.Contains(Chunk(grid)) != true) nodes.TryAdd(grid, node);
+        }
         this.Nodes = nodes;
 
         var queue = new Queue<GridPosition>();
@@ -68,6 +73,8 @@ internal sealed class AtlasRoutes
     }
 
     internal static GridPosition Key(AtlasMapNode node) => (node.GridPosition.X, node.GridPosition.Y);
+
+    internal static GridPosition Chunk(GridPosition grid) => (grid.X >> 4, grid.Y >> 4);
 
     private static bool IsPlayable(AtlasMapNode node) =>
         node.MapId is not ("" or OutpostPlugin.OutpostMapId or "MapUniqueReactor_04" or "PlayerAtlasHideout");
