@@ -1,36 +1,24 @@
-# Как работает OutpostHelper 0.2.2
+# How OutpostHelper works
 
-OutpostHelper — плагин GameHelper для Path of Exile 2. Он находит Recruitment Outposts с выбранными бойцами и показывает кратчайшие маршруты к ним на Атласе. Плагин в разработке.
+Open **F12 → OutpostHelper** in GameHelper. Expand **Maraketh**, **Ezomyte**, or **Karui**, then select the troops you want. **Select all** and **Clear selection** apply to the current faction. Selections from different factions can be combined and are saved in the plugin's **config/settings.json** file.
 
-## Как пользоваться
+## Finding recruits
 
-1. Откройте **F12 → OutpostHelper** в GameHelper.
-2. Раскройте список нужной фракции: **Maraketh**, **Ezomyte** или **Karui**.
-3. Отметьте нужных бойцов. **Select all** и **Clear selection** действуют внутри раскрытой фракции. Выбор можно комбинировать между фракциями.
-4. Откройте Атлас. Подходящие аутпосты отмечены золотым кольцом. Золотая линия показывает маршрут, а название бойца и счётчик карт подписаны у аутпоста и у стартовой карты. При перемещении по Атласу плагин подхватывает новые загруженные узлы.
+OutpostHelper finds **Conquerors_Endgame_Recruit** nodes in **GameUi.AtlasMaps** as the client loads them. The node contains a row index into the game's **ConquerorsAtlasRecruits** table. The catalog resolves each known row to a troop name and, when applicable, a **Veteran** or **Elite** rank. Selecting a troop also selects its supported ranks.
 
-## Как определяется состав
+The plugin checks the loaded recruitment data about every 350 ms while the Atlas is open. Outposts that have been collected and troops outside the supported catalog are excluded. A game patch can change the structure or the order of the recruitment table.
 
-Плагин получает узлы из `GameUi.AtlasMaps` и выбирает Recruitment Outposts по идентификатору `Conquerors_Endgame_Recruit`. Из данных каждого такого узла он читает номер строки в игровой таблице `ConquerorsAtlasRecruits`. По этому номеру справочник определяет имя бойца и, где применимо, ранг **Veteran** или **Elite**. Галочка на типе бойца включает и его варианты ранга.
+## Finding and drawing routes
 
-Состав читается при открытии Атласа и затем перепроверяется примерно раз в 350 мс. Наведение и подсказка **Recruits** для поиска не нужны. Плагин видит узлы, которые клиент уже загрузил. Аутпосты, у которых бойцы уже забраны, скрываются по статусу завершения. Аутпосты с неизвестным составом или с бойцами вне трёх поддерживаемых фракций тоже скрыты.
+The plugin searches the game's **ConnectedGridPositions** graph from accessible maps. When routes are equally short, it prefers a starting map in the working area of the Atlas. It excludes previews of sea regions that still show an **Uncharted Waters** button.
 
-## Как строится маршрут
+The map count includes the starting map and all further maps before the outpost. A completed adjacent map makes the count **0 maps**. An outpost without a route in the loaded graph still shows the troop name when visible.
 
-Плагин строит граф по игровым связям между картами из `ConnectedGridPositions`, которые используются и в Atlas2. Поиск в ширину начинается от доступных карт (`AccessibleNow`). Из маршрутов одинаковой длины предпочтение получает путь, чья стартовая карта видна в рабочей области Атласа. Маркер начала ставится на реальную стартовую карту, даже если в кадре первым виден промежуточный узел.
+Routes of up to 20 maps are drawn to the outpost through the loaded graph. Visible nodes use their positions from the Atlas UI. For missing or off-screen widgets, the plugin estimates screen positions from nearby visible Atlas nodes and draws dashed segments. Lines are clipped to the Atlas window. An arrow at the last visible exit identifies the destination by troop name and map count. Panning toward the destination reveals more of the route.
 
-Узлы предпросмотра морских областей с кораблём **Uncharted Waters** исключаются из графа до открытия области. Каждый отрезок рисуется только при двух видимых узлах в пределах рабочей области Атласа. Длина проверяется по размеру значков при текущем масштабе, чтобы устаревшие координаты за областью прогрузки не создавали линии через весь экран.
-
-Счётчик включает стартовую карту и последующие карты, которые нужно пройти. Сам аутпост в счётчик не входит. Если связанная с аутпостом карта уже пройдена, отметка показывает `0 maps`. Если в загруженной части графа пути пока нет, у аутпоста остаётся отметка с именем бойца.
-
-## Где что находится в коде
-
-| Файл | Назначение |
+| File | Purpose |
 | --- | --- |
-| [OutpostPlugin.cs](OutpostPlugin.cs) | Чтение данных узлов, настройки, отметки и линии на Атласе |
-| [RecruitCatalog.cs](RecruitCatalog.cs) | Соответствие номеров строк бойцам и их рангам, списки трёх фракций |
-| [AtlasRoutes.cs](AtlasRoutes.cs) | Граф связей и поиск кратчайших маршрутов |
-
-Выбор сохраняется в `Plugins/OutpostHelper/config/settings.json`. При установке 0.2 поверх 0.1 можно перенести прежний файл настроек из папки `MarakethOutposts`.
-
-Справочник сверён с данными PoE 2 1.0.0c. При обновлении игры расположение поля или номера строк могут измениться. Для версии 0.2 на открытом Атласе проверены 70 маршрутов и формирование линий и подписей в ImGui при курсоре вне карты.
+| [OutpostPlugin.cs](OutpostPlugin.cs) | Recruitment data, settings, labels, and rendering |
+| [AtlasRoutes.cs](AtlasRoutes.cs) | Atlas graph and shortest paths |
+| [AtlasProjection.cs](AtlasProjection.cs) | Screen position estimates for loaded nodes |
+| [RecruitCatalog.cs](RecruitCatalog.cs) | Recruitment rows, ranks, and factions |
