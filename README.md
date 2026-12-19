@@ -1,10 +1,13 @@
-# OutpostHelper 0.2.3
+# OutpostHelper
 
-OutpostHelper is a GameHelper plugin for Path of Exile 2. It marks Recruitment Outposts that offer your selected Maraketh, Ezomyte, or Karui troops and shows the shortest route from an accessible map.
+OutpostHelper is a GameHelper plugin for Path of Exile 2. It marks Recruitment Outposts that offer your selected Maraketh, Ezomyte, Karui, or neutral troops and shows the shortest route from an accessible map.
 
-Open **F12 → OutpostHelper**, expand a faction, and select the troops you want to find. Matching outposts are marked automatically when you open or pan the Atlas. Depleted outposts and previews of unopened sea regions are excluded.
+Open **F12 → OutpostHelper**, expand a faction or Neutral, and select the troops you want to find. Matching outposts are marked automatically when you open or pan the Atlas. Depleted outposts and previews of unopened sea regions are excluded.
 
-The troop name and number of maps appear at the outpost and the start of the route. The count includes the starting map. An outpost connected to a completed map shows **0 maps**. Route lines are drawn for paths of up to 20 maps. Solid lines use visible Atlas nodes. Dashed lines show estimated positions when the client has loaded the route but has no visible widget for a node. At the Atlas edge, an arrow identifies the destination if the route continues out of view.
+Routes of up to 20 maps are drawn with solid lines. A small dot at the center of the accessible map marks the start. Goal labels use short troop names and avoid nearby labels and marked map icons. Hover a goal for the full name, or hover a start dot to list destinations farther than four maps away.
+
+Neutral troops can be filtered by Melee or Ranged and sorted by Army Power per 1,000 Gold. The rank picker changes the comparison. A selected troop is tracked at all three ranks.
+
 
 See [How OutpostHelper works](FUNCTIONALITY.md) for details. The recruitment catalog was checked against the PoE 2 1.0.0c game data.
 
@@ -14,7 +17,7 @@ Download **OutpostHelper.dll** from the GitHub release and place it in the **Plu
 
 ## Build
 
-The project requires the .NET 10 SDK and GameHelper 3.0.8. Set the path to the folder that contains **GameHelper.dll**.
+The project requires the .NET 10 SDK and GameHelper 3.0.9. Set the path to the folder that contains **GameHelper.dll**.
 
 ~~~~powershell
 dotnet build OutpostHelper.csproj -c Release '-p:GameHelperDirectory=C:\Path\To\GameHelper'

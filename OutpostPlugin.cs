@@ -12,6 +12,9 @@ using GridPosition = (int X, int Y);
 public sealed class OutpostSettings : IPSettings
 {
     public HashSet<string> Selected { get; set; } = new(RecruitCatalog.Maraketh.Units, StringComparer.OrdinalIgnoreCase);
+    public NeutralRole NeutralRole { get; set; }
+    public NeutralSort NeutralSort { get; set; }
+    public RecruitRank NeutralRank { get; set; } = RecruitRank.Elite;
 }
 
 public sealed class OutpostPlugin : PCore<OutpostSettings>
@@ -20,11 +23,14 @@ public sealed class OutpostPlugin : PCore<OutpostSettings>
     // Two bytes on a recruitment node: reserved byte, then ConquerorsAtlasRecruits row index.
     private const int RecruitRowOffset = 0x366;
     private const int MaxRouteMaps = 20;
+    private const int DestinationOnlyMaps = 4;
     private readonly Dictionary<GridPosition, NodeGeometry> frameNodes = [];
     private readonly HashSet<(GridPosition From, GridPosition To)> drawnEdges = [];
     private readonly List<RouteSegment> frameSegments = [];
-    private readonly Dictionary<(Vector2 Point, Vector2 Direction), HashSet<string>> continuations = [];
-    private readonly Dictionary<GridPosition, HashSet<string>> startLabels = [];
+    private readonly List<(Vector2 Point, Vector2 Direction, Recruit Recruit, int Maps)> continuations = [];
+    private readonly List<AtlasLabel> destinationLabels = [];
+    private readonly List<LabelBounds> occupiedLabels = [];
+    private readonly Dictionary<GridPosition, SortedSet<string>> startLabels = [];
     private readonly List<GridPosition> projectionAnchors = [];
     private AtlasProjection? frameProjection;
     private bool projectionChecked;
@@ -36,7 +42,14 @@ public sealed class OutpostPlugin : PCore<OutpostSettings>
     private string SettingsPath => Path.Combine(this.DllDirectory, "config", "settings.json");
 
     private readonly record struct NodeGeometry(Vector2 Center, bool Visible);
-    private readonly record struct RouteSegment(Vector2 Start, Vector2 End, bool Approximate);
+    private readonly record struct RouteSegment(Vector2 Start, Vector2 End);
+    private readonly record struct AtlasLabel(Vector2 Center, Recruit Recruit, int? Maps, bool ShowRing = true);
+    private readonly record struct LabelBounds(Vector2 Min, Vector2 Max)
+    {
+        public bool Overlaps(LabelBounds other) =>
+            this.Min.X < other.Max.X && this.Max.X > other.Min.X &&
+            this.Min.Y < other.Max.Y && this.Max.Y > other.Min.Y;
+    }
 
     public override string GetDescription() => "Find recruitment outposts and draw the shortest route from an accessible map.";
 
@@ -74,16 +87,67 @@ public sealed class OutpostPlugin : PCore<OutpostSettings>
             ImGui.SameLine();
             if (ImGui.SmallButton("Clear selection")) this.Settings.Selected.ExceptWith(faction.Units);
             foreach (var unit in faction.Units)
-            {
-                var selected = this.Settings.Selected.Contains(unit);
-                if (!ImGui.Checkbox(unit, ref selected)) continue;
-                if (selected) this.Settings.Selected.Add(unit);
-                else this.Settings.Selected.Remove(unit);
-            }
+                this.DrawRecruitCheckbox(unit, Recruit.ShortName(unit));
             ImGui.PopID();
         }
 
+        this.DrawNeutralSettings();
         ImGui.TextDisabled($"Recruitment outposts: {this.outposts.Count}");
+    }
+
+    private void DrawNeutralSettings()
+    {
+        var count = RecruitCatalog.Neutral.Count(unit => this.Settings.Selected.Contains(unit.Name));
+        if (!ImGui.CollapsingHeader($"Neutral ({count}/{RecruitCatalog.Neutral.Length})###Neutral")) return;
+
+        ImGui.PushID("Neutral");
+        var role = (int)this.Settings.NeutralRole;
+        var sort = (int)this.Settings.NeutralSort;
+        var rank = (int)this.Settings.NeutralRank;
+        ImGui.SetNextItemWidth(110f);
+        if (ImGui.Combo("Type", ref role, "All\0Melee\0Ranged\0"))
+            this.Settings.NeutralRole = (NeutralRole)role;
+        ImGui.SetNextItemWidth(110f);
+        if (ImGui.Combo("Sort", ref sort, "Name\0Best value\0"))
+            this.Settings.NeutralSort = (NeutralSort)sort;
+        ImGui.SetNextItemWidth(110f);
+        if (ImGui.Combo("Compare rank", ref rank, "Regular\0Veteran\0Elite\0"))
+            this.Settings.NeutralRank = (RecruitRank)rank;
+
+        var units = RecruitCatalog.GetNeutral(this.Settings.NeutralRole, this.Settings.NeutralSort, this.Settings.NeutralRank);
+        var visibleNames = units.Select(unit => unit.Name);
+        if (ImGui.SmallButton("Select shown")) this.Settings.Selected.UnionWith(visibleNames);
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Clear selection"))
+            this.Settings.Selected.ExceptWith(RecruitCatalog.Neutral.Select(unit => unit.Name));
+        ImGui.TextDisabled("Selections apply to all three ranks.");
+
+        foreach (var unit in units)
+        {
+            this.DrawRecruitCheckbox(unit.Name, unit.Name);
+            var power = unit.PowerAtRank(this.Settings.NeutralRank);
+            var value = unit.PowerPerThousandGold(this.Settings.NeutralRank);
+            var stats = $"{power:0.#} Power · {unit.Gold}g · {value:0.#}/1k";
+            var right = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
+            if (ImGui.GetItemRectMax().X + ImGui.GetStyle().ItemSpacing.X + ImGui.CalcTextSize(stats).X <= right)
+                ImGui.SameLine();
+            ImGui.TextDisabled(stats);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Army Power, Gold, and Power per 1,000 Gold at the selected rank.");
+        }
+
+        ImGui.PopID();
+    }
+
+    private void DrawRecruitCheckbox(string name, string displayName)
+    {
+        var selected = this.Settings.Selected.Contains(name);
+        if (ImGui.Checkbox($"{displayName}###{name}", ref selected))
+        {
+            if (selected) this.Settings.Selected.Add(name);
+            else this.Settings.Selected.Remove(name);
+        }
+
+        if (name != displayName && ImGui.IsItemHovered()) ImGui.SetTooltip(name);
     }
 
     public override void DrawUI()
@@ -123,6 +187,8 @@ public sealed class OutpostPlugin : PCore<OutpostSettings>
         this.frameSegments.Clear();
         this.continuations.Clear();
         this.startLabels.Clear();
+        this.destinationLabels.Clear();
+        this.occupiedLabels.Clear();
 
         draw.PushClipRect(min, max, true);
         try
@@ -132,53 +198,77 @@ public sealed class OutpostPlugin : PCore<OutpostSettings>
                 if (!this.Settings.Selected.Contains(recruit.Name)) continue;
                 var target = AtlasRoutes.Key(node);
                 if (!this.routes.TryGetStart(target, out var source, out var maps) || maps is < 1 or > MaxRouteMaps) continue;
-                this.CollectRoute(atlas, totalChildren, source, target, RouteLabel(recruit, maps), min, max);
+                this.CollectRoute(atlas, totalChildren, source, target, recruit, maps, min, max);
                 if (!this.startLabels.TryGetValue(source, out var labels))
                     this.startLabels[source] = labels = new(StringComparer.Ordinal);
-                labels.Add(RouteLabel(recruit, maps));
+                if (maps > DestinationOnlyMaps) labels.Add(RouteLabel(recruit.Label, maps));
             }
 
             foreach (var segment in this.frameSegments)
-                DrawSegment(draw, segment, shadow, 5f);
+                draw.AddLine(segment.Start, segment.End, shadow, 5f);
             foreach (var segment in this.frameSegments)
-                DrawSegment(draw, segment, color, 2.4f);
+                draw.AddLine(segment.Start, segment.End, color, 2.4f);
 
             foreach (var (node, recruit) in this.outposts)
             {
                 if (!this.Settings.Selected.Contains(recruit.Name)) continue;
                 if (!this.TryGetGeometry(atlas, totalChildren, AtlasRoutes.Key(node), out var geometry) ||
                     !geometry.Visible || !InBounds(geometry.Center, min, max)) continue;
-                var center = geometry.Center;
-                draw.AddCircle(center, 16f, color, 24, 2f);
-                var label = this.routes.TryGetStart(AtlasRoutes.Key(node), out _, out var maps)
-                    ? RouteLabel(recruit, maps)
-                    : recruit.Label;
-                DrawLabel(draw, center, label, min, max, color, shadow, above: true);
+                var maps = this.routes.TryGetStart(AtlasRoutes.Key(node), out _, out var count) ? (int?)count : null;
+                this.destinationLabels.Add(new(geometry.Center, recruit, maps));
             }
 
+            var mouse = ImGui.GetMousePos();
+            var canHover = !ImGui.IsWindowHovered(ImGuiHoveredFlags.AnyWindow);
+            string? hoverText = null;
+            var hoverDistance = 18f * 18f;
             foreach (var (source, labels) in this.startLabels)
             {
                 if (!this.TryGetGeometry(atlas, totalChildren, source, out var geometry) ||
                     !geometry.Visible || !InBounds(geometry.Center, min, max)) continue;
-                var center = geometry.Center;
-                draw.AddCircleFilled(center, 5f, color, 12);
-                DrawLabel(draw, center, string.Join("\n", labels.Order(StringComparer.Ordinal)), min, max,
-                    color, shadow, above: false);
+                var dot = geometry.Center;
+                draw.AddCircleFilled(dot, 5f, shadow, 12);
+                draw.AddCircleFilled(dot, 3.5f, color, 12);
+                this.ReserveMarker(geometry.Center);
+                var distance = Vector2.DistanceSquared(dot, mouse);
+                if (canHover && labels.Count > 0 && distance <= 8f * 8f && distance < hoverDistance)
+                {
+                    hoverDistance = distance;
+                    hoverText = string.Join("\n", labels);
+                }
             }
 
-            foreach (var ((point, direction), labels) in this.continuations)
+            foreach (var (point, direction, recruit, maps) in this.continuations)
             {
                 if (direction != Vector2.Zero)
                 {
                     var normal = new Vector2(-direction.Y, direction.X);
                     var basePoint = point - direction * 13f;
                     draw.AddTriangleFilled(point, basePoint + normal * 6f, basePoint - normal * 6f, color);
+                    if (maps <= DestinationOnlyMaps) continue;
                 }
 
-                else draw.AddCircle(point, 16f, color, 24, 2f);
-
-                DrawLabel(draw, point, string.Join("\n", labels.Order(StringComparer.Ordinal)), min, max, color, shadow, above: true);
+                this.destinationLabels.Add(new(point, recruit, maps, ShowRing: direction == Vector2.Zero));
             }
+
+            foreach (var marker in this.destinationLabels)
+                this.ReserveMarker(marker.Center);
+
+            foreach (var marker in this.destinationLabels.OrderBy(marker => marker.Maps ?? int.MaxValue))
+            {
+                if (marker.ShowRing) draw.AddCircle(marker.Center, 16f, color, 24, 2f);
+
+                var distance = Vector2.DistanceSquared(marker.Center, mouse);
+                if (canHover && distance < hoverDistance)
+                {
+                    hoverDistance = distance;
+                    hoverText = RouteLabel(marker.Recruit.Label, marker.Maps);
+                }
+
+                this.TryDrawLabel(draw, marker.Center, RouteLabel(marker.Recruit.ShortLabel, marker.Maps), min, max, color, shadow);
+            }
+
+            if (hoverText is not null) ImGui.SetTooltip(hoverText);
         }
         finally { draw.PopClipRect(); }
     }
@@ -228,12 +318,10 @@ public sealed class OutpostPlugin : PCore<OutpostSettings>
         point.X >= min.X && point.X <= max.X && point.Y >= min.Y && point.Y <= max.Y;
 
     private void CollectRoute(UiElementBase atlas, int totalChildren, GridPosition source, GridPosition target,
-        string label, Vector2 min, Vector2 max)
+        Recruit recruit, int maps, Vector2 min, Vector2 max)
     {
         GridPosition previousGrid = source;
         Vector2? previous = null;
-        var previousEstimated = false;
-        var skipped = false;
         (Vector2 Point, Vector2 Direction)? exit = null;
         var viewport = max - min;
         var maxRawEdgeLength = 0.55f * Math.Min(viewport.X, viewport.Y);
@@ -252,17 +340,13 @@ public sealed class OutpostPlugin : PCore<OutpostSettings>
             if (center is null && hasWidget && !InBounds(geometry.Center, min, max))
                 center = geometry.Center;
 
-            if (center is not { } b)
-            {
-                skipped = true;
-                continue;
-            }
+            if (center is not { } b) continue;
 
             if (previous is { } a && a != b &&
                 (this.frameProjection is not null || Vector2.Distance(a, b) <= maxRawEdgeLength) &&
                 TryClipSegment(a, b, min, max, out var start, out var end))
             {
-                this.AddRouteSegment(previousGrid, grid, start, end, approximate: previousEstimated || estimated || skipped);
+                this.AddRouteSegment(previousGrid, grid, start, end);
                 if (!InBounds(b, min, max))
                     exit = (end, Vector2.Normalize(b - a));
                 else
@@ -272,20 +356,19 @@ public sealed class OutpostPlugin : PCore<OutpostSettings>
             if (grid == target && center is { } destination && InBounds(destination, min, max))
             {
                 exit = null;
-                if (estimated) this.AddContinuation(destination, Vector2.Zero, label);
+                if (estimated) this.continuations.Add((destination, Vector2.Zero, recruit, maps));
             }
 
             previousGrid = grid;
             previous = center;
-            previousEstimated = estimated;
-            skipped = false;
+
         }
 
         if (exit is { } arrow)
         {
             var inset = Vector2.Min(new Vector2(2f), viewport / 2);
             var point = Vector2.Clamp(arrow.Point - arrow.Direction * 12f, min + inset, max - inset);
-            this.AddContinuation(point, arrow.Direction, label);
+            this.continuations.Add((point, arrow.Direction, recruit, maps));
         }
     }
 
@@ -318,16 +401,9 @@ public sealed class OutpostPlugin : PCore<OutpostSettings>
         return AtlasProjection.Fit(samples, cellSize.Length() * 0.4f);
     }
 
-    private void AddContinuation(Vector2 point, Vector2 direction, string label)
+    private void AddRouteSegment(GridPosition from, GridPosition to, Vector2 start, Vector2 end)
     {
-        if (!this.continuations.TryGetValue((point, direction), out var labels))
-            this.continuations[(point, direction)] = labels = new(StringComparer.Ordinal);
-        labels.Add(label);
-    }
-
-    private void AddRouteSegment(GridPosition from, GridPosition to, Vector2 start, Vector2 end, bool approximate)
-    {
-        if (this.drawnEdges.Add((from, to))) this.frameSegments.Add(new(start, end, approximate));
+        if (this.drawnEdges.Add((from, to))) this.frameSegments.Add(new(start, end));
     }
 
     private static bool TryClipSegment(Vector2 start, Vector2 end, Vector2 min, Vector2 max,
@@ -354,36 +430,36 @@ public sealed class OutpostPlugin : PCore<OutpostSettings>
         return enter <= leave;
     }
 
-    private static void DrawSegment(ImDrawListPtr draw, RouteSegment segment, uint color, float thickness)
-    {
-        if (!segment.Approximate)
-        {
-            draw.AddLine(segment.Start, segment.End, color, thickness);
-            return;
-        }
+    private static string RouteLabel(string name, int? maps) =>
+        maps is int count ? $"{name} · {count} {(count == 1 ? "map" : "maps")}" : name;
 
-        var delta = segment.End - segment.Start;
-        var length = delta.Length();
-        for (var offset = 0f; offset < length; offset += 12f)
-        {
-            var start = segment.Start + delta * (offset / length);
-            var end = segment.Start + delta * (Math.Min(offset + 6f, length) / length);
-            draw.AddLine(start, end, color, thickness);
-        }
+    private void ReserveMarker(Vector2 center)
+    {
+        var padding = new Vector2(17f);
+        this.occupiedLabels.Add(new(center - padding, center + padding));
     }
 
-    private static string RouteLabel(Recruit recruit, int maps) =>
-        $"{recruit.Label} · {maps} {(maps == 1 ? "map" : "maps")}";
-
-    private static void DrawLabel(ImDrawListPtr draw, Vector2 center, string label, Vector2 min, Vector2 max,
-        uint color, uint shadow, bool above)
+    private void TryDrawLabel(ImDrawListPtr draw, Vector2 center, string label, Vector2 min, Vector2 max,
+        uint color, uint shadow)
     {
         var size = ImGui.CalcTextSize(label);
-        var x = Math.Max(min.X + 4, Math.Min(center.X - size.X / 2, max.X - size.X - 4));
-        var y = above || center.Y + size.Y + 17 > max.Y ? center.Y - size.Y - 20 : center.Y + 13;
-        if (y < min.Y + 2) y = center.Y + 13;
-        var position = new Vector2(x, y);
-        draw.AddRectFilled(position - new Vector2(4, 2), position + size + new Vector2(4, 2), shadow, 3f);
-        draw.AddText(position, color, label);
+        var margin = new Vector2(6f, 4f);
+        if (size.X + 2 * margin.X > max.X - min.X || size.Y + 2 * margin.Y > max.Y - min.Y) return;
+        Span<Vector2> offsets =
+        [
+            new(-size.X / 2, -size.Y - 23f), new(-size.X / 2, 23f),
+            new(24f, -size.Y / 2), new(-size.X - 24f, -size.Y / 2),
+        ];
+
+        foreach (var offset in offsets)
+        {
+            var position = Vector2.Clamp(center + offset, min + margin, max - size - margin);
+            var bounds = new LabelBounds(position - margin, position + size + margin);
+            if (this.occupiedLabels.Any(bounds.Overlaps)) continue;
+            this.occupiedLabels.Add(bounds);
+            draw.AddRectFilled(position - new Vector2(4, 2), position + size + new Vector2(4, 2), shadow, 3f);
+            draw.AddText(position, color, label);
+            return;
+        }
     }
 }

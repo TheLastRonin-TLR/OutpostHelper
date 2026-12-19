@@ -1,6 +1,8 @@
 # How OutpostHelper works
 
-Open **F12 → OutpostHelper** in GameHelper. Expand **Maraketh**, **Ezomyte**, or **Karui**, then select the troops you want. **Select all** and **Clear selection** apply to the current faction. Selections from different factions can be combined and are saved in the plugin's **config/settings.json** file.
+Open **F12 → OutpostHelper** in GameHelper. Expand **Maraketh**, **Ezomyte**, **Karui**, or **Neutral**, then select the troops you want. **Select all** and **Clear selection** apply to the current faction. For Neutral, filter by **Melee** or **Ranged**, sort by name or **Best value**, and use **Select shown** to select the filtered list. Best value orders by Army Power per 1,000 Gold, then by Power per recruit. The selected comparison rank changes the displayed Power and ratio. Troop selections apply to all three ranks.
+
+Selections from different groups can be combined and are saved in the plugin's **config/settings.json** file.
 
 ## Finding recruits
 
@@ -14,7 +16,10 @@ The plugin searches the game's **ConnectedGridPositions** graph from accessible 
 
 The map count includes the starting map and all further maps before the outpost. A completed adjacent map makes the count **0 maps**. An outpost without a route in the loaded graph still shows the troop name when visible.
 
-Routes of up to 20 maps are drawn to the outpost through the loaded graph. Visible nodes use their positions from the Atlas UI. For missing or off-screen widgets, the plugin estimates screen positions from nearby visible Atlas nodes and draws dashed segments. Lines are clipped to the Atlas window. An arrow at the last visible exit identifies the destination by troop name and map count. Panning toward the destination reveals more of the route.
+Routes of up to 20 maps use continuous solid lines. Visible nodes use their Atlas widget positions. If a widget is missing, the plugin estimates its position from the current Atlas projection when enough anchors are available. It clips segments to the Atlas window and marks the last visible exit when a route leaves the screen.
+
+A dot at the center of the accessible map marks the start. For routes of up to four maps the troop name appears at the goal only. For longer routes, hover the start dot for the destination list. Goal labels use shortened names and try positions around the marker to avoid other labels and marked icons. A goal whose label has no free space still shows its marker and full name on hover.
+
 
 | File | Purpose |
 | --- | --- |
